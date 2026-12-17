@@ -307,7 +307,3 @@ Prints the prediction for one sample per class. This is a smoke test, not an acc
 
 - **Not tested on live sensors.** Input is recorded files.
 - **No reproducible benchmark.** Datasets, weights and evaluation results are not part of the repository.
-- **Security.** The WebSocket endpoint and demo broadcast endpoints require no authentication, CORS allows any origin, and `SECRET_KEY` has an insecure fallback.
-- **Unused code.** Abandoned-object tracking (`FusionEngine.process_frame`), sensor health monitoring (`SystemHealthMonitor`) and the fine-tuned surveillance YOLO path are not connected to the running pipeline.
-- **Scenario runner.** `simulation/runner.py` imports `simulation.scenarios.base`, but the file is at `simulation/base.py`, so it does not run as is.
-- **Analytics "accuracy"** is the average model confidence, not measured accuracy.
