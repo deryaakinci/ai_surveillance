@@ -1,6 +1,6 @@
 # AI Surveillance System
 
-An intelligent audio-visual fusion surveillance platform that detects security threats in real time by combining deep learning on audio and video streams. Alerts are delivered instantly to a cross-platform Flutter mobile app via WebSockets.
+A graduation-project prototype that analyses video files and their audio track with deep-learning models, fuses the two results with rules, and sends alerts to a Flutter app over WebSockets. It runs on recorded files, not on live cameras or microphones, and is not production-ready (see [Known Limitations](#known-limitations)).
 
 ---
 
@@ -22,12 +22,11 @@ An intelligent audio-visual fusion surveillance platform that detects security t
 
 1. [Architecture Overview](#architecture-overview)
 2. [Features](#features)
-3. [Project Structure](#project-structure)
-4. [Tech Stack](#tech-stack)
-5. [Setup Guide](#setup-guide)
-6. [User Guide](#user-guide)
-7. [API Reference](#api-reference)
-8. [Simulation Scenarios](#simulation-scenarios)
+3. [Tech Stack](#tech-stack)
+4. [Setup Guide](#setup-guide)
+5. [User Guide](#user-guide)
+6. [Troubleshooting](#troubleshooting)
+7. [Known Limitations](#known-limitations)
 
 ---
 
@@ -35,8 +34,8 @@ An intelligent audio-visual fusion surveillance platform that detects security t
 
 ```
 ┌──────────────────────────────────────────────────────────────┐
-│                   Simulation / Camera Input                   │
-│            (demo MP4 files  +  synthetic audio)               │
+│                   Recorded video file input                  │
+│            (frames + audio track via ffmpeg)             │
 └────────────────────┬─────────────────────────────────────────┘
                      │
           ┌──────────▼───────────┐
@@ -44,28 +43,28 @@ An intelligent audio-visual fusion surveillance platform that detects security t
           │  ┌────────────────┐  │
           │  │AudioAnomalyDe- │  │  ← 7 classes (6 threats + normal)
           │  │   tector       │  │    3-block Conv2D, Mel-spectrograms
-          │  │  (AudioCNN)    │  │    silence guard · top-2 check
+          │  │  (AudioCNN)    │  │    silence guard · top-2 check  
           │  └───────┬────────┘  │
           │  ┌───────▼────────┐  │
           │  │VisualAnomaly   │  │  ← EfficientNet-V2-S classifier
           │  │  Detector      │  │    + dedicated Weapon YOLO
-          │  │(EfficientNet + │  │    + YOLOv8n knife fallback
-          │  │  Weapon YOLO)  │  │    5-view TTA · 2-frame streak guard
+          │  │(EfficientNet + │  │    + YOLOv8n knife fallback 
+          │  │  Weapon YOLO)  │  │    5-view TTA · weapon streak   
           │  └───────┬────────┘  │
           │  ┌───────▼────────┐  │
           │  │ FusionEngine   │  │  ← Confidence floors
           │  └───────┬────────┘  │     cross-modal upgrade / override
           └──────────┼───────────┘     weapon upgrade · severity scoring
-                     │                 abandoned-object tracker
+                     │            
           ┌──────────▼───────────┐
           │   FastAPI Backend    │  ← REST + WebSocket
-          │   PostgreSQL / ORM   │    JWT authentication
+          │   PostgreSQL / ORM   │    Signed auth tokens
           │   Static snapshots   │
           └──────────┬───────────┘
                      │ WebSocket / REST
           ┌──────────▼───────────┐
-          │    Flutter Mobile    │  ← iOS / Web
-          │    App               │    / macOS / Windows
+          │    Flutter Mobile    │  ← Android / iOS
+          │    App               │            
           └──────────────────────┘
 ```
 
@@ -78,9 +77,8 @@ An intelligent audio-visual fusion surveillance platform that detects security t
 | Layer | Class | Backbone | Details |
 |---|---|---|---|
 | Audio | `AudioAnomalyDetector` | `AudioCNN` | 3-block Conv2D on 128-band Mel-spectrograms; silence guard skips inference when peak amplitude < 0.002; top-2 softmax borderline check |
-| Visual | `VisualAnomalyDetector` | EfficientNet-V2-S + YOLOv8 | EfficientNet-V2-S multi-label classifier with 5-view TTA; dedicated weapon YOLO (guns + knives); base YOLOv8n knife-only fallback; 2-frame streak guard on weapon alerts |
+| Visual | `VisualAnomalyDetector` | EfficientNet-V2-S + YOLOv8 | EfficientNet-V2-S multi-label classifier with 5-view TTA; optional dedicated weapon YOLO (weights and training script not in this repository); base YOLOv8n knife-only fallback; 2-frame streak guard on YOLO weapon hits |
 | Fusion | `FusionEngine` | — | Confidence floors, cross-modal upgrade/override, weapon upgrade, agreement/penalty scoring, severity assignment |
-| Object Tracking | `FusionEngine` | — | Abandoned-object detection: ownership registry, 60 s stationary timer, 5.0-unit owner-distance trigger |
 
 **Audio classes (7):** `normal` · `gunshot` · `impact` · `distress_sounds` · `forced_entry` · `fight_sounds` · `siren`
 
@@ -97,17 +95,17 @@ An intelligent audio-visual fusion surveillance platform that detects security t
 | Level | Triggers |
 |---|---|
 | 🔴 High | `weapon_detected` · `person_down` · `explosion` · `intrusion_detected` · `violence` · `gunshot` · `distress_sounds` · `fight_sounds` · `forced_entry` · `impact` |
-| 🟡 Medium | `car_crash` · `suspicious_package` |
+| 🟡 Medium | `car_crash` |
 | 🟢 Low | everything else |
 
 ### Fusion Logic
 
-The `FusionEngine.fuse()` method runs the following pipeline in order:
+The `FusionEngine.fuse()` method runs the following pipeline in order. The thresholds and multipliers are hand-set rules, not learned or calibrated.
 
 1. **Confidence floors** — audio below **0.35** and visual below **0.30** are demoted to `normal`.
 2. **Audio suppression** — if visual is confidently normal (≥ 0.90), an audio-only anomaly is suppressed.
 3. **Cross-modal upgrade** — if visual is uncertain (0.40–0.80 "normal" confidence) but audio is anomalous, the visual label is upgraded to a compatible threat class using a fixed mapping (`gunshot` → `weapon_detected`, `fight_sounds`/`distress_sounds` → `violence`, `forced_entry` → `intrusion_detected`, `impact` → `car_crash`, `siren` → `intrusion_detected`) and floored at 0.60.
-4. **Cross-modal consistency override** — when both modalities are anomalous but semantically incompatible (based on `AUDIO_VISUAL_COMPAT` map), audio is overridden to match the visual label and its confidence is penalised ×0.3. The floor check is re-applied after this penalty.
+4. **Cross-modal consistency override** — when both modalities are anomalous but semantically incompatible (based on `AUDIO_VISUAL_COMPAT` map), the audio label is replaced with the visual label and the audio confidence is multiplied by 0.3. The floor check is re-applied after this penalty.
 5. **Weak visual suppression** — a visual-only anomaly below **0.70** (non-critical) or **0.60** (critical) is suppressed when audio is confidently silent.
 6. **Weapon upgrade** — `gunshot` audio + `violence` / `intrusion_detected` / `person_down` visual → promoted to `weapon_detected` (visual confidence floored at 0.65).
 7. **Fused score**:
@@ -127,27 +125,32 @@ The `FusionEngine.fuse()` method runs the following pipeline in order:
 | `fight_sounds` | `violence`, `person_down`, `weapon_detected`, `intrusion_detected` |
 | `siren` | `car_crash`, `person_down`, `explosion` |
 
+### Alert De-duplication
+
+- `AlertLogic` suppresses a repeat of the same label pair within 30 seconds **only for non-critical labels**. Critical threats are never suppressed by it.
+- The demo backend creates one alert per user for each audio/visual label pair per demo run.
+
 ### Backend
 
-- **FastAPI** with async WebSocket connection manager (per-user channels).
-- **SQLAlchemy + PostgreSQL** — `Event`, `Alert`, and `User` ORM tables.
-- **JWT authentication** — HMAC-SHA256 signed tokens with expiry.
-- **Demo broadcast endpoint** — pushes simulation events to every registered user; deduplicates alerts per threat type per run.
+- **FastAPI** with a WebSocket connection manager (per-user channels).
+- **SQLAlchemy + PostgreSQL** — `Event`, `Alert`, and `User` tables.
+- **Authentication** — bcrypt password hashes and HMAC-SHA256 signed tokens with expiry (custom format, not standard JWT).
+- **Demo broadcast endpoint** — stores each analysed chunk for every registered user and pushes alerts.
 - **Snapshot serving** — static endpoint for JPEG frame snapshots linked to alerts.
 
 ### Mobile App (Flutter)
 
 | Screen | Description |
 |---|---|
-| Login / Sign-up | Secure auth with token stored in device secure storage |
-| Dashboard | Live status, active alerts, camera feed overview |
-| Alerts | Real-time alert list, severity badges, snapshot previews |
-| Alert Detail | Full event detail with confidence scores and snapshot image |
-| Analytics | Charts (`fl_chart`) over historical event data |
-| History | Full event log with confidence scores and fusion results |
-| Account | User profile and notification settings |
+| Login / Sign-up | Email and password; token kept in device secure storage |
+| Dashboard | Status and recent alerts |
+| Alerts | Alert list with severity badges |
+| Alert Detail | Event detail and snapshot image |
+| Analytics | Charts (`fl_chart`) over historical data |
+| History | Past events |
+| Account | Profile and password |
 
-Real-time updates are driven by a `WebSocketService` provider; the app also polls the REST API as a fallback.
+The app receives alerts over a WebSocket and also polls the REST API.
 
 ---
 
@@ -156,6 +159,7 @@ Real-time updates are driven by a `WebSocketService` provider; the app also poll
 | Layer | Technology | Version |
 |---|---|---|
 | AI / ML | PyTorch | 2.10.0 |
+| AI / ML | torchaudio | 2.10.0 |
 | AI / ML | torchvision | 0.25.0 |
 | AI / ML | Librosa | 0.11.0 |
 | AI / ML | OpenCV | 4.13.0 |
@@ -186,9 +190,11 @@ Real-time updates are driven by a `WebSocketService` provider; the app also poll
 ### Step 1 — Clone the Repository
 
 ```bash
-git clone <repository-url>
-cd ai_survaillance
+git clone https://github.com/deryaakinci/ai_surveillance.git
+cd ai_surveillance
 ```
+
+Run all commands below from the repository root (model paths are relative).
 
 ---
 
@@ -202,33 +208,26 @@ source venv/bin/activate          # macOS / Linux
 pip install -r requirements.txt
 ```
 
+Video analysis also needs `ffmpeg` on your PATH for the audio track.
+
 ---
 
 ### Step 3 — Environment Variables
 
-Copy the example file and fill in your credentials:
-
-```bash
-cp .env.example .env
-```
-
-Edit `.env`:
+Create a `.env` file:
 
 ```env
 DATABASE_URL=postgresql://user:password@localhost:5432/surveillance
-SECRET_KEY=your_secret_key_here
+SECRET_KEY=replace_with_a_long_random_string
 ```
 
-| Variable | Description |
-|---|---|
-| `DATABASE_URL` | Full PostgreSQL connection string |
-| `SECRET_KEY` | Random string used to sign JWT tokens (keep private) |
+Always set `SECRET_KEY`. Without it the backend silently uses a default value that is visible in the source code.
 
 ---
 
-### Step 4 — Database Initialisation
+### Step 4 — Database
 
-Tables are created automatically on the first backend start. To pre-seed the database with sample data:
+Tables are created on the first backend start. Optional dummy data:
 
 ```bash
 python seed_db.py
@@ -236,93 +235,59 @@ python seed_db.py
 
 ---
 
-### Step 5 — Train the Models *(optional — pre-trained weights included)*
+### Step 5 — Provide Model Weights and Data
 
-Pre-trained weights are already included in `ai_models/*/saved_model/` and can be used immediately. Skip this step unless you want to retrain.
+**Trained weights and datasets are not included in this repository.** Put your data under `simulation/datasets/` (`audio/<label>/`, `video/<label>/`, `image/<label>/`), then train:
 
 ```bash
-# Train the audio model
-python ai_models/audio/train_audio_model.py
-
-# Train the visual classifier (ResNet18)
-python ai_models/visual/train_visual_classifier.py
-
-# Alternative visual model training
-python ai_models/visual/train_visual_model.py
+python ai_models/audio/train_audio_model.py          # AudioCNN
+python ai_models/visual/train_visual_classifier.py   # EfficientNet-V2-S (used for inference)
 ```
+
+The optional weapon detector is loaded from `ai_models/visual/saved_model/weapon_detector/weights/best.pt`.
 
 ---
 
 ### Step 6 — Start the Backend
 
 ```bash
-uvicorn backend.main:app --reload --host 0.0.0.0 --port 8000
+uvicorn backend.main:app --host 127.0.0.1 --port 8000
 ```
 
-- Interactive API docs: [http://localhost:8000/docs](http://localhost:8000/docs)
-- Alternative docs (ReDoc): [http://localhost:8000/redoc](http://localhost:8000/redoc)
+API docs: [http://localhost:8000/docs](http://localhost:8000/docs). Do not expose this server to an untrusted network.
 
 ---
 
-### Step 7 — Run the Simulation
-
-```bash
-# Run all pre-defined threat scenarios end-to-end
-python simulation/runner.py
-
-# Stream demo MP4 files through the full AI pipeline (recommended for live demo)
-python simulation/demo_video_runner.py
-
-# Generate synthetic audio samples
-python simulation/generate_synthetic_audio.py
-```
-
-The `demo_video_runner.py` script processes each demo video (`demo1.mp4` – `demo6.mp4`) frame-by-frame, passes audio and visual data through the AI models and fusion engine, and broadcasts results via WebSocket to any connected mobile app.
-
----
-
-### Step 8 — Evaluate Models *(optional)*
-
-```bash
-python evaluate_models.py
-```
-
-Prints per-class accuracy, confusion matrix, and confidence metrics for both audio and visual models.
-
----
-
-### Step 9 — Mobile App
+### Step 7 — Run the Mobile App
 
 ```bash
 cd mobile_app
 flutter pub get
-flutter run              # auto-detects connected device / simulator
+flutter run
 ```
 
-To target a specific platform:
-
-```bash
-flutter run -d ios       # iOS simulator or device
-flutter run -d android   # Android emulator or device
-flutter run -d chrome    # Web (Chrome)
-flutter run -d macos     # macOS desktop
-```
+The backend address defaults to `127.0.0.1:8000`. For a physical device or Android emulator, change it in **both** `lib/services/api_service.dart` and `lib/services/websocket_service.dart`.
 
 ---
 
 ## User Guide
 
-### Running a Live Demo (Recommended Quick Start)
-
-The fastest way to see the system in action:
-
-1. **Start the backend** (Step 6 above).
-2. **Launch the mobile app** and log in (or create an account via Sign-up).
-3. In a separate terminal, **run the video demo runner**:
+1. Start the backend and the app, then sign up.
+2. In another terminal, analyse a video that has an audio track:
    ```bash
-   python simulation/demo_video_runner.py
+   python simulation/demo_video_runner.py --video path/to/video.mp4
    ```
-4. Watch real-time alerts appear on the mobile app as the AI processes each video.
+3. Alerts appear in the app as each 3-second chunk is processed.
+
+If the audio cannot be extracted, the runner sends a warning and continues with video only. If there is no video stream, it stops.
+
+### Sample check
+
+```bash
+python evaluate_models.py
+```
+
+Prints the prediction for one sample per class. This is a smoke test, not an accuracy evaluation.
 
 ---
 
@@ -330,9 +295,19 @@ The fastest way to see the system in action:
 
 | Problem | Solution |
 |---|---|
-| `psycopg2` connection refused | Ensure PostgreSQL is running: `brew services start postgresql` |
-| `ModuleNotFoundError` | Make sure the venv is active: `source venv/bin/activate` |
-| YOLO weights missing | The `yolov8n.pt` and `yolo26n.pt` files must be in the project root |
-| Mobile app won't connect | Set the backend IP in `lib/services/api_service.dart` to your machine's local IP (not `localhost` on a physical device) |
-| MPS not available | Ensure you are on an Apple Silicon Mac with macOS 12.3+; the code falls back to CPU automatically |
-| `SECRET_KEY` error on startup | Make sure `.env` exists with a non-empty `SECRET_KEY` value |
+| `psycopg2` connection refused | Make sure PostgreSQL is running |
+| `ModuleNotFoundError` | Activate the virtual environment and run from the repository root |
+| "Visual model not loaded" | Train the classifier (Step 5) |
+| No audio analysis | Install `ffmpeg` |
+| App won't connect | Update the address in both service files (Step 7) |
+
+---
+
+## Known Limitations
+
+- **Not tested on live sensors.** Input is recorded files.
+- **No reproducible benchmark.** Datasets, weights and evaluation results are not part of the repository.
+- **Security.** The WebSocket endpoint and demo broadcast endpoints require no authentication, CORS allows any origin, and `SECRET_KEY` has an insecure fallback.
+- **Unused code.** Abandoned-object tracking (`FusionEngine.process_frame`), sensor health monitoring (`SystemHealthMonitor`) and the fine-tuned surveillance YOLO path are not connected to the running pipeline.
+- **Scenario runner.** `simulation/runner.py` imports `simulation.scenarios.base`, but the file is at `simulation/base.py`, so it does not run as is.
+- **Analytics "accuracy"** is the average model confidence, not measured accuracy.
