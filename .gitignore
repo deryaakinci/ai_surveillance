@@ -59,3 +59,4 @@ mobile_app/build/
 .vscode/
 .idea/
 Thumbs.db
+*.sql
